@@ -177,6 +177,17 @@ with st.sidebar:
     st.markdown(f"**HEX:** {bg_hex}")
 
     st.divider()
+    st.subheader("📦 Saída")
+    max_output_kb = st.number_input(
+        "Tamanho máx. saída (KB)",
+        min_value=50,
+        max_value=20000,
+        value=2480,
+        step=100,
+        help="Fotos processadas serão comprimidas para ficar abaixo desse tamanho",
+    )
+
+    st.divider()
     st.caption("Formatos: JPG, PNG, WEBP")
     st.caption(f"Máx: {MAX_FILES} fotos por vez")
     st.caption("Custo: R$ 0,00")
@@ -224,16 +235,21 @@ with tab_swap:
 
                 try:
                     img = Image.open(file)
+                    original_size = len(file.getvalue())
                     result = process_image(img, target_rgb, session=_session)
 
-                    buf = io.BytesIO()
-                    result.save(buf, format="PNG")
+                    result_bytes, quality, final_dims = compress_image(
+                        result, target_kb=max_output_kb
+                    )
                     results.append({
                         "name": file.name,
                         "original_bytes": file.getvalue(),
-                        "result_bytes": buf.getvalue(),
-                        "width": result.size[0],
-                        "height": result.size[1],
+                        "result_bytes": result_bytes,
+                        "original_size": original_size,
+                        "result_size": len(result_bytes),
+                        "quality": quality,
+                        "width": final_dims[0],
+                        "height": final_dims[1],
                     })
                 except Exception as e:
                     logger.error("Failed to process %s: %s", file.name, e)
@@ -262,7 +278,13 @@ with tab_swap:
 
             for item in results:
                 st.subheader(item["name"])
-                st.caption(f"{item['width']}×{item['height']}px")
+
+                orig_kb = item["original_size"] / 1024
+                result_kb = item["result_size"] / 1024
+                met1, met2, met3 = st.columns(3)
+                met1.metric("Original", f"{orig_kb:.0f} KB")
+                met2.metric("Resultado", f"{result_kb:.0f} KB")
+                met3.metric("Qualidade JPEG", f"{item['quality']}%")
 
                 col1, col2 = st.columns(2)
                 with col1:
@@ -276,8 +298,8 @@ with tab_swap:
                 st.download_button(
                     f"⬇️ Baixar {item['name']}",
                     data=item["result_bytes"],
-                    file_name=f"bg-swap-{base_name}.png",
-                    mime="image/png",
+                    file_name=f"bg-swap-{base_name}.jpg",
+                    mime="image/jpeg",
                     key=f"dl_{item['name']}",
                 )
                 st.divider()
@@ -287,7 +309,7 @@ with tab_swap:
                 with zipfile.ZipFile(zip_buf, "w", zipfile.ZIP_DEFLATED) as zf:
                     for item in results:
                         base_name = item["name"].rsplit(".", 1)[0]
-                        zf.writestr(f"bg-swap-{base_name}.png", item["result_bytes"])
+                        zf.writestr(f"bg-swap-{base_name}.jpg", item["result_bytes"])
 
                 st.download_button(
                     "⬇️ Baixar todas (ZIP)",

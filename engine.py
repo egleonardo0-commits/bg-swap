@@ -12,7 +12,6 @@ import numpy as np
 import streamlit as st
 from PIL import Image, ImageOps
 from rembg import new_session, remove
-from scipy.ndimage import label as ndlabel, binary_opening
 
 logger = logging.getLogger(__name__)
 
@@ -22,12 +21,14 @@ MAX_DIMENSION = 4096
 
 @st.cache_resource(show_spinner=False)
 def load_model():
-    """Load and cache the u2net segmentation model.
+    """Load and cache the segmentation model.
 
+    BiRefNet-general-lite: state-of-the-art for fine structures (strap gaps,
+    cutouts, open toes). Correctly segments gaps as background where u2net fails.
     Called once on first access; cached across all sessions and reruns.
-    On HF Spaces cold start, this downloads ~170MB.
+    On HF Spaces cold start, this downloads ~224MB.
     """
-    return new_session("u2net")
+    return new_session("birefnet-general-lite")
 
 
 def hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
@@ -36,66 +37,6 @@ def hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
     if len(h) != 6:
         return (227, 223, 220)
     return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
-
-
-def _refine_alpha_for_holes(alpha, original, ref_bg_color, max_rgb_distance=80.0):
-    """
-    Fix interior holes in the alpha mask — gaps between straps, cutouts, open toes.
-
-    rembg often classifies the background visible through shoe openings as
-    foreground (alpha ≈ 1.0). This detects those pixels by color similarity
-    to the studio background and reduces their alpha so the new color applies.
-
-    Safety guards:
-    - Morphological opening removes isolated noise pixels
-    - Components > 25% of foreground area are ignored (likely shoe surface)
-    - If > 50% of foreground matches background color, skip entirely
-      (handles white-shoe-on-white-background without damaging the shoe)
-    """
-    is_foreground = alpha > 0.4
-    fg_area = np.sum(is_foreground)
-    if fg_area == 0:
-        return alpha
-
-    # Euclidean RGB distance to reference background color
-    diff = original - ref_bg_color[np.newaxis, np.newaxis, :]
-    rgb_distance = np.sqrt(np.sum(diff ** 2, axis=2))
-
-    # Candidate pixels: foreground + color close to background
-    candidates = is_foreground & (rgb_distance < max_rgb_distance)
-
-    # Remove isolated pixels (noise)
-    candidates = binary_opening(candidates, structure=np.ones((3, 3)), iterations=1)
-
-    candidate_count = int(np.sum(candidates))
-    if candidate_count == 0:
-        return alpha
-
-    # Safety: if significant portion of foreground matches bg color, skip entirely
-    # (handles light-colored products on light backgrounds without damaging surfaces)
-    if candidate_count > fg_area * 0.2:
-        logger.info("Hole refinement skipped: %d%% of foreground matches bg",
-                     int(candidate_count / fg_area * 100))
-        return alpha
-
-    # Size filter: ignore components larger than 25% of foreground
-    labeled, num_features = ndlabel(candidates)
-    max_hole = fg_area * 0.25
-    for i in range(1, num_features + 1):
-        if np.sum(labeled == i) > max_hole:
-            candidates[labeled == i] = False
-
-    candidate_count = int(np.sum(candidates))
-    if candidate_count == 0:
-        return alpha
-
-    # Smooth alpha reduction: closer to bg color → more transparent
-    refined = alpha.copy()
-    blend = np.clip(rgb_distance / max_rgb_distance, 0.0, 1.0) ** 2
-    refined[candidates] = alpha[candidates] * blend[candidates]
-
-    logger.info("Hole refinement: %d pixels corrected", candidate_count)
-    return refined
 
 
 def process_image(
@@ -108,11 +49,10 @@ def process_image(
 
     Algorithm:
     1. Segment foreground (shoe) from background using rembg
-    2. Refine alpha mask for interior holes (straps, cutouts)
-    3. Detect original background luminance from corner samples
-    4. Calculate shadow ratio per pixel (how dark vs reference background)
-    5. Apply target color with same shadow ratios (preserves studio look)
-    6. Alpha-composite shoe over new background (shoe pixels untouched)
+    2. Detect original background luminance from corner samples
+    3. Calculate shadow ratio per pixel (how dark vs reference background)
+    4. Apply target color with same shadow ratios (preserves studio look)
+    5. Alpha-composite shoe over new background (shoe pixels untouched)
     """
     # Fix EXIF orientation (camera rotation metadata)
     image = ImageOps.exif_transpose(image)
@@ -165,9 +105,6 @@ def process_image(
     ])
     ref_bg_color = np.median(corner_pixels, axis=0)   # per-channel (R, G, B)
     ref_luminance = np.mean(ref_bg_color)
-
-    # Refine alpha for interior holes (gaps between straps, cutouts, open toes)
-    alpha = _refine_alpha_for_holes(alpha, original, ref_bg_color)
 
     # Shadow preservation ratio
     original_luminance = np.mean(original, axis=2)
