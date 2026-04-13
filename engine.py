@@ -81,7 +81,7 @@ def process_image(
             alpha_matting=True,
             alpha_matting_foreground_threshold=240,
             alpha_matting_background_threshold=10,
-            alpha_matting_erode_size=10,
+            alpha_matting_erode_size=3,
         )
     except Exception as e:
         logger.warning("Alpha matting failed (%s), using standard segmentation", e)
@@ -90,6 +90,12 @@ def process_image(
     # Extract alpha mask
     fg_array = np.array(fg_rgba)
     alpha = fg_array[:, :, 3].astype(np.float64) / 255.0
+
+    # Clamp high-confidence regions: preserva anti-aliasing em borda (0.15–0.85)
+    # mas força pixels sólidos de sapato (≥0.85) a alpha=1.0 pra evitar bleed do novo
+    # fundo em sapatos claros, e pixels claramente de fundo (≤0.15) a 0.0.
+    alpha = np.where(alpha >= 0.85, 1.0, alpha)
+    alpha = np.where(alpha <= 0.15, 0.0, alpha)
 
     # Original image as float
     original = np.array(image).astype(np.float64)
@@ -109,6 +115,10 @@ def process_image(
     # Shadow preservation ratio
     original_luminance = np.mean(original, axis=2)
     shadow_ratio = np.clip(original_luminance / max(ref_luminance, 1.0), 0.0, 1.05)
+
+    # Shadow ratio só faz sentido em pixels que eram fundo — em regiões de sapato
+    # a luminância vem do próprio sapato e distorceria a cor final do novo fundo.
+    shadow_ratio = np.where(alpha < 0.5, shadow_ratio, 1.0)
 
     # New background with preserved shadows
     target = np.array(target_color, dtype=np.float64)
