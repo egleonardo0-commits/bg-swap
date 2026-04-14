@@ -40,11 +40,11 @@ logger = logging.getLogger(__name__)
 MAX_DIMENSION = 4096
 
 # Trimap and hole-fill parameters (see ADs in arch doc)
-CLAMP_HIGH = 0.94
+CLAMP_HIGH = 0.5
 CLAMP_LOW = 0.04
 HOLE_FILL_PAD = 30
 HOLE_FILL_CLOSE_ITERS = 2
-EDGE_EROSION_ITERS = 1
+EDGE_EROSION_ITERS = 0
 
 # Color-based hole detection (Phase 1b) — safety-net when BiRefNet
 # classifies an enclosed hole as foreground (topology fill_holes doesn't
@@ -297,7 +297,7 @@ def process_image(
             alpha_matting=True,
             alpha_matting_foreground_threshold=240,
             alpha_matting_background_threshold=10,
-            alpha_matting_erode_size=3,
+            alpha_matting_erode_size=1,
         )
     except Exception as e:
         logger.warning(
@@ -327,14 +327,18 @@ def process_image(
         alpha, original=original, ref_bg_color=ref_bg_color
     )
 
-    # --- Shadow preservation (only for non-shoe pixels) ---
+    # --- Shadow preservation (only applies to definite_bg — actual floor) ---
     original_luminance = np.mean(original, axis=2)
     shadow_ratio = np.clip(
         original_luminance / max(ref_luminance, 1.0), 0.0, 1.05
     )
-    # In definite_fg, luminance comes from the shoe itself — not a floor shadow.
-    # Force ratio=1.0 there so composite path stays stable even if shoe leaks.
-    shadow_ratio = np.where(definite_fg, 1.0, shadow_ratio)
+    # Shadow attenuation makes sense ONLY for real background pixels (floor
+    # under and around the shoe). In definite_fg, luminance comes from the
+    # shoe itself (not a shadow). In unknown (the fringe around the shoe),
+    # pixels are mostly shoe material being alpha-blended — attenuating the
+    # new_bg there bleeds dim color into thin structures (ankle strap, laces)
+    # and desaturates edges. Force ratio=1.0 outside definite_bg.
+    shadow_ratio = np.where(definite_bg, shadow_ratio, 1.0)
 
     # --- New background with preserved shadows ---
     target = np.array(target_color, dtype=np.float64)
