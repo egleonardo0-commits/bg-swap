@@ -1,0 +1,126 @@
+version: '1.0'
+output_name: v2-phase1c
+total_cases: 10
+pass: 0
+fail: 5
+concerns: 2
+skip: 3
+error: 0
+results:
+- case: 01-thong-hole
+  status: SKIP_NO_INPUT
+  reason: manifest has no input path (manual-review-only case)
+  verdict: N/A
+- case: 02-dark-platform-halo
+  status: SKIP_NO_INPUT
+  reason: manifest has no input path (manual-review-only case)
+  verdict: N/A
+- case: 03-dark-shoe-regression
+  status: OK
+  output_path: results/v2-phase1c/03-dark-shoe-regression/output.jpg
+  runtime_s: 4.56
+  target_color: '#E3DFDC'
+  metrics:
+    M1_shoe_preservation: 0.9429
+    M2_bg_coverage: 0.9717
+    M3_boundary_cleanness: 1.0
+    M4_fg_area_ratio: 1.1134
+    M6_hole_fill_heuristic: null
+    M6_hole_pixels: 26
+    M5_output_kb: 105.7
+    jpeg_quality: 95
+  verdict: FAIL
+- case: 04-ankle-strap-hole
+  status: SKIP_NO_INPUT
+  reason: manifest has no input path (manual-review-only case)
+  verdict: N/A
+- case: 05-generic-cream-input
+  status: OK
+  output_path: results/v2-phase1c/05-generic-cream-input/output.jpg
+  runtime_s: 6.02
+  target_color: '#E3DFDC'
+  metrics:
+    M1_shoe_preservation: 0.8333
+    M2_bg_coverage: 0.9838
+    M3_boundary_cleanness: 0.9946
+    M4_fg_area_ratio: 0.9934
+    M6_hole_fill_heuristic: 0.7607
+    M6_hole_pixels: 4153
+    M5_output_kb: 63.2
+    jpeg_quality: 95
+  verdict: FAIL
+- case: 06-pair-0081
+  status: OK
+  output_path: results/v2-phase1c/06-pair-0081/output.jpg
+  runtime_s: 5.97
+  target_color: '#E3DFDC'
+  metrics:
+    M1_shoe_preservation: 0.943
+    M2_bg_coverage: 0.9994
+    M3_boundary_cleanness: 0.9998
+    M4_fg_area_ratio: 0.9983
+    M6_hole_fill_heuristic: 0.924
+    M6_hole_pixels: 408
+    M5_output_kb: 41.8
+    jpeg_quality: 95
+  verdict: FAIL
+- case: 07-pair-0082
+  status: OK
+  output_path: results/v2-phase1c/07-pair-0082/output.jpg
+  runtime_s: 6.12
+  target_color: '#E3DFDC'
+  metrics:
+    M1_shoe_preservation: 0.9625
+    M2_bg_coverage: 0.9955
+    M3_boundary_cleanness: 0.9958
+    M4_fg_area_ratio: 0.9956
+    M6_hole_fill_heuristic: 0.8613
+    M6_hole_pixels: 714
+    M5_output_kb: 54.3
+    jpeg_quality: 95
+  verdict: FAIL
+- case: 08-pair-0113
+  status: OK
+  output_path: results/v2-phase1c/08-pair-0113/output.jpg
+  runtime_s: 6.14
+  target_color: '#E3DFDC'
+  metrics:
+    M1_shoe_preservation: 0.9788
+    M2_bg_coverage: 0.9999
+    M3_boundary_cleanness: 1.0
+    M4_fg_area_ratio: 0.9979
+    M6_hole_fill_heuristic: null
+    M6_hole_pixels: 16
+    M5_output_kb: 36.3
+    jpeg_quality: 95
+  verdict: FAIL
+- case: 09-pair-1555-u2net
+  status: OK
+  output_path: results/v2-phase1c/09-pair-1555-u2net/output.jpg
+  runtime_s: 6.12
+  target_color: '#E3DFDC'
+  metrics:
+    M1_shoe_preservation: 0.952
+    M2_bg_coverage: 0.9991
+    M3_boundary_cleanness: 0.9997
+    M4_fg_area_ratio: 1.0032
+    M6_hole_fill_heuristic: 0.9748
+    M6_hole_pixels: 318
+    M5_output_kb: 33.0
+    jpeg_quality: 95
+  verdict: CONCERNS
+- case: 10-pair-1578-u2net
+  status: OK
+  output_path: results/v2-phase1c/10-pair-1578-u2net/output.jpg
+  runtime_s: 6.25
+  target_color: '#E3DFDC'
+  metrics:
+    M1_shoe_preservation: 0.9323
+    M2_bg_coverage: 0.9974
+    M3_boundary_cleanness: 0.9995
+    M4_fg_area_ratio: 0.9996
+    M6_hole_fill_heuristic: null
+    M6_hole_pixels: 83
+    M5_output_kb: 52.8
+    jpeg_quality: 95
+  verdict: CONCERNS

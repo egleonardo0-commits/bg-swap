@@ -1,0 +1,268 @@
+# BG Swap — Golden Set Manifest
+# Owner: @qa (Quinn)
+# Purpose: quebrar o ciclo whack-a-mole de fixes que regridem bugs anteriores.
+#          Toda mudança no engine.py DEVE passar 100% dos casos antes de deploy.
+
+name: bg-swap-golden-set
+version: "1.0"
+created: 2026-04-13
+owner: qa
+total_cases: 10
+
+default_target_color: "#E3DFDC"  # cinza claro padrão da sidebar do app
+
+# Categorias de bug cobertas pelo set
+# Cada categoria tem pelo menos 2 cases pra cross-validação.
+coverage:
+  hole_filling:
+    description: "Áreas background enclosed (buraco entre tiras, ankle strap, thong triangle) devem receber o novo fundo"
+    cases: [01-thong-hole, 04-ankle-strap-hole, 07-pair-0082, 10-pair-1578-u2net]
+
+  boundary_bleed:
+    description: "Fronteira do sapato não pode puxar cor do novo fundo pra dentro (halo) nem perder cor nas bordas"
+    cases: [02-dark-platform-halo, 03-dark-shoe-regression, 08-pair-0113]
+
+  shoe_preservation:
+    description: "Pixels sólidos do sapato (miolo) devem ficar 100% intactos — Δ RGB ≤ 2 vs input"
+    cases: [03-dark-shoe-regression, 05-generic-cream-input, 06-pair-0081, 09-pair-1555-u2net]
+
+  thin_structure_preservation:
+    description: "Tiras finas (cadarço, ankle strap, thong) não podem ser destruídas por erode"
+    cases: [01-thong-hole, 04-ankle-strap-hole, 05-generic-cream-input, 07-pair-0082]
+
+  file_size_constraint:
+    description: "Output final ≤ 2480 KB sempre"
+    cases: [all]
+
+# ---------------- CASES ----------------
+
+cases:
+
+  - id: 01-thong-hole
+    severity: CRITICAL
+    category: hole_filling
+    input: null  # user não forneceu input original — baseline precisa ser gerado
+    bugged_output: cases/01-thong-hole/bugged-output.jpeg
+    target_color: "#E3DFDC"
+    shoe_description: "Sandália marrom thong com pulseira dourada"
+    bug_observed: |
+      Triângulo entre a tira thong e a base da plataforma ficou preenchido
+      com blob ESCURO (preto). A área deveria ser o novo fundo cinza.
+      BiRefNet classificou o interior do thong como foreground por sombra.
+    roi_hint: "triângulo enclosed entre thong strap e platform (centro-baixo da imagem)"
+    expected_behavior:
+      - "Triângulo interior deve ter cor ≈ target_color * shadow_ratio"
+      - "Thong strap (couro marrom) 100% intocado"
+      - "Platform (sola) bordas limpas"
+    pass_criteria:
+      hole_fill_coverage: ">= 95%"
+      shoe_body_preservation: ">= 99%"
+    blocking: true
+    action_required: "@dev deve gerar input original a partir da foto do produto OU capturar baseline sintético"
+
+  - id: 02-dark-platform-halo
+    severity: HIGH
+    category: boundary_bleed
+    input: null  # bugged-comparison.jpeg é screenshot Original|Novo, não há input separado
+    bugged_output: cases/02-dark-platform-halo/bugged-comparison.jpeg
+    target_color: "#E3DFDC"
+    shoe_description: "Sandália preta Cravo&Canella plataforma madeira"
+    bug_observed: |
+      Halo cinza do novo fundo invadindo a borda das tiras pretas e
+      a base da plataforma de madeira. Bleed visível no lado direito.
+      Cenário já validado pelo fix a84e359 (alpha clamp) mas precisa
+      permanecer corrigido. REGRESSION TEST.
+    roi_hint: "bordas das 3 tiras pretas + base da plataforma (transição madeira→fundo)"
+    expected_behavior:
+      - "Edges das tiras sem halo cinza"
+      - "Plataforma de madeira preserva cor original ± shadow_ratio"
+      - "Zero bleed do target color pra dentro do couro preto"
+    pass_criteria:
+      boundary_halo_pixels: "< 0.1% da imagem"
+      strap_color_preservation: ">= 99%"
+    blocking: true
+    action_required: "usar par com case 03 (input IMG_9956) — este arquivo é referência visual"
+
+  - id: 03-dark-shoe-regression
+    severity: HIGH
+    category: shoe_preservation
+    input: cases/03-dark-shoe-regression/input.jpg
+    bugged_output: null  # input puro — output é gerado durante teste
+    target_color: "#E3DFDC"
+    shoe_description: "Sandália preta Cravo&Canella — input limpo (pareado com case 02)"
+    bug_observed: "N/A — este é o input que alimenta o case 02. Serve pra rodar o pipeline e confrontar com bugged-comparison do case 02"
+    roi_hint: "miolo sólido do couro preto (centro das tiras)"
+    expected_behavior:
+      - "Output tem fundo cinza sem halos (case 02 regression test)"
+      - "Couro preto Δ RGB ≤ 2 vs input"
+      - "Plataforma de madeira preservada"
+    pass_criteria:
+      shoe_body_preservation: ">= 99.5%"
+      background_coverage: ">= 95%"
+      output_size_kb: "<= 2480"
+    blocking: true
+
+  - id: 04-ankle-strap-hole
+    severity: CRITICAL
+    category: hole_filling
+    input: null  # user não forneceu input separado (tem só o bugged output com círculo azul)
+    bugged_output: cases/04-ankle-strap-hole/bugged-output.jpeg
+    target_color: "#E3DFDC"
+    shoe_description: "Tênis creme com pulseira dourada (ankle strap)"
+    bug_observed: |
+      Área entre a pulseira dourada e o corpo do tênis (interior da
+      ankle strap) não foi preenchida com o novo fundo — user marcou
+      com círculo azul. Mesma classe de bug do case 01 mas em ankle
+      strap em vez de thong.
+    roi_hint: "área enclosed entre ankle strap e shoe body (topo-esquerdo, circulado em azul)"
+    expected_behavior:
+      - "Interior da ankle strap = target_color * shadow_ratio"
+      - "Pulseira dourada preservada (brilho + textura)"
+      - "Corpo do tênis creme 100% intocado"
+    pass_criteria:
+      hole_fill_coverage: ">= 95%"
+      shoe_body_preservation: ">= 99%"
+      gold_hardware_preservation: ">= 95%"
+    blocking: true
+    action_required: "@dev deve encontrar input original OU recortar dessa imagem"
+
+  - id: 05-generic-cream-input
+    severity: MEDIUM
+    category: shoe_preservation
+    input: cases/05-generic-cream-input/input.jpg
+    bugged_output: null
+    target_color: "#E3DFDC"
+    shoe_description: "Par de tênis creme com pulseira dourada (frente)"
+    bug_observed: "N/A — sanity check de que pipeline não quebra sapato claro em fundo claro"
+    roi_hint: "corpo do tênis (cream fabric) + sola bege"
+    expected_behavior:
+      - "Cream body Δ RGB ≤ 2"
+      - "Pulseiras douradas interiores recebem new_bg (hole filling)"
+      - "Laces (cadarço) preservados"
+    pass_criteria:
+      shoe_body_preservation: ">= 99.5%"
+      hole_fill_coverage: ">= 90%"
+    blocking: true
+    notes: "Caso mais crítico do feedback memory 'bgswap-never-break-core' — sapato claro em fundo claro"
+
+  - id: 06-pair-0081
+    severity: HIGH
+    category: boundary_bleed
+    input: cases/06-pair-0081/input.jpg
+    bugged_output: cases/06-pair-0081/bugged-output.jpg
+    target_color: "#E3DFDC"  # inferido; confirmar
+    shoe_description: "Tênis tan/cream lateral com ankle strap"
+    bug_observed: |
+      Pair input + output pós-BiRefNet (Apr 7, antes do fix a84e359).
+      Diff esperado: bleed sutil de cor, possivelmente no cadarço e sola.
+    roi_hint: "corpo do sapato, ankle strap interior, sola"
+    expected_behavior:
+      - "Novo output (pós-fix) deve estar MELHOR que bugged-output nesses aspectos"
+      - "Quantificar via metric BCleM (boundary cleanness)"
+    pass_criteria:
+      shoe_body_preservation: ">= 99%"
+      improvement_over_bugged: "measured (must be > 0)"
+    blocking: true
+
+  - id: 07-pair-0082
+    severity: HIGH
+    category: hole_filling
+    input: cases/07-pair-0082/input.jpg
+    bugged_output: cases/07-pair-0082/bugged-output.jpg
+    target_color: "#E3DFDC"
+    shoe_description: "Tênis tan/cream VISTA TRASEIRA com ankle strap"
+    bug_observed: |
+      Área enclosed entre a ankle strap (topo) e o corpo do tênis
+      (embaixo) — candidato a hole filling failure visível na vista
+      traseira do tênis.
+    roi_hint: "gap entre ankle strap e shoe body na vista traseira"
+    expected_behavior:
+      - "Interior da ankle strap = new_bg"
+      - "Corpo do tênis intacto"
+      - "Strap gold hardware preservado"
+    pass_criteria:
+      hole_fill_coverage: ">= 95%"
+      shoe_body_preservation: ">= 99%"
+    blocking: true
+
+  - id: 08-pair-0113
+    severity: HIGH
+    category: boundary_bleed
+    input: cases/08-pair-0113/input.jpg
+    bugged_output: cases/08-pair-0113/bugged-output.jpg
+    target_color: "#E3DFDC"
+    shoe_description: "Tênis PRETO com sola BRANCA e detalhe bege"
+    bug_observed: |
+      Sola branca em sapato escuro — caso histórico do feedback
+      'sola branca ficando cinza'. O contraste preto↔branco + novo fundo
+      cinza é cenário clássico de bleed.
+    roi_hint: "sola branca (borda superior da sola) + base dos cadarços"
+    expected_behavior:
+      - "Sola branca permanece BRANCA (Δ RGB ≤ 3)"
+      - "Corpo preto intacto"
+      - "Detalhe bege preservado"
+    pass_criteria:
+      white_sole_preservation: ">= 99%"
+      shoe_body_preservation: ">= 99.5%"
+    blocking: true
+    notes: "CRÍTICO pro feedback 'never-break-core'"
+
+  - id: 09-pair-1555-u2net
+    severity: MEDIUM
+    category: shoe_preservation
+    input: cases/09-pair-1555-u2net/input.jpg
+    bugged_output: cases/09-pair-1555-u2net/bugged-output.png
+    target_color: "#E3DFDC"  # confirmar se era o target usado na era u2net
+    shoe_description: "Tênis branco com logo verde-limão C"
+    bug_observed: |
+      Output histórico era u2net — usado como REGRESSION test
+      pra garantir que o novo pipeline não regride em cases
+      simples que já funcionavam.
+    roi_hint: "sapato inteiro + sola"
+    expected_behavior:
+      - "Qualidade visual >= output u2net histórico OU significativamente melhor"
+      - "Se qualidade < histórico → FAIL (regression)"
+    pass_criteria:
+      shoe_body_preservation: ">= 99%"
+      no_new_artifacts_vs_baseline: true
+    blocking: false  # histórico u2net, caso de sanity não blocking
+    notes: "Output é PNG pre-compressor (era antiga) — não usar size metric"
+
+  - id: 10-pair-1578-u2net
+    severity: MEDIUM
+    category: hole_filling
+    input: cases/10-pair-1578-u2net/input.jpg
+    bugged_output: cases/10-pair-1578-u2net/bugged-output.png
+    target_color: "#E3DFDC"
+    shoe_description: "Par de tênis brancos com logo vermelho C (frente)"
+    bug_observed: |
+      Par de tênis com interior visível (insole com logo) — tem
+      área enclosed entre o topo do cabedal e a sola interna.
+      Caso de hole filling na vista frontal.
+    roi_hint: "interior do cabedal (onde insole aparece) + sola branca"
+    expected_behavior:
+      - "Interior do cabedal preserva o insole ORIGINAL (não é buraco de fundo)"
+      - "Sola branca intacta"
+      - "Bordas do tênis limpas"
+    pass_criteria:
+      shoe_body_preservation: ">= 99%"
+      hole_fill_coverage: ">= 90%"
+    blocking: false
+    notes: "Nuance: insole visível é shoe, não hole. Teste de precisão do segmenter"
+
+# ---------------- GAPS / FOLLOW-UP ----------------
+
+missing_inputs:
+  description: "Cases com bugged-output mas sem input original (não dá pra rodar pipeline do zero)"
+  case_ids: [01-thong-hole, 02-dark-platform-halo, 04-ankle-strap-hole]
+  resolution_options:
+    - "Pedir ao user o arquivo original (preferencial)"
+    - "Recortar o input do próprio bugged-output via crop manual"
+    - "Gerar input sintético parecido"
+  owner: "@dev (depois da criação da suite)"
+
+roi_annotations:
+  description: "ROIs (bounding boxes / polygons) ainda não foram definidas em pixels exatos"
+  current_state: "Só descrição semântica (roi_hint em cada case)"
+  next_step: "@dev ou squad annotation tool traduz em coordenadas durante setup do test runner"
+  owner: "@dev"
