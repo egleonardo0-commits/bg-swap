@@ -1,20 +1,18 @@
 """
 BG Swap Engine — Troca de cor de fundo + compressão de imagens.
 
-Preserva sombras, iluminação e dimensões originais.
-O sapato permanece 100% intocado.
+Pipeline v5.0 (2026-04-15, hybrid semantic+chroma):
+    1. bria-rmbg → hard semantic shoe mask (no color ambiguity)
+    2. Erode/dilate 2px → definite_fg / definite_bg / edge_band
+    3. In edge_band: refine alpha via distance-to-bg_color (anti-alias)
+    4. Shadow preservation (luminance ratio) applied ONLY to definite_bg
+       pixels — never on shoe nor edge, so no dark halo, no color shift
+    5. Composite: result = orig * alpha + new_bg * (1 - alpha)
 
-Pipeline v2.0 (2026-04-14, redesign per docs/architecture/bg-swap-pipeline-redesign.md):
-    1. Segment foreground with rembg (birefnet-general-lite + alpha_matting)
-    2. Build trimap (definite_fg / definite_bg+holes / unknown) via topology
-    3. Topological hole detection (scipy.ndimage.binary_fill_holes)
-    4. 1-px erosion on definite_fg (kills boundary bleed)
-    5. 3-region composite: shoe (zero-touch) / bg+holes (full replace) / unknown (alpha blend)
-
-Rationale: BiRefNet is a salient-object segmenter — it classifies enclosed
-regions (thong triangles, ankle strap interiors) as foreground by visual
-appearance. Topology-based post-processing detects and fills those holes
-deterministically, independent of model confidence.
+Why hybrid: pure chroma-key shifts colors on shoes close to bg color
+(cream on white). Pure ML binary has pixel-perfect edges (visible line).
+The hybrid uses ML for semantic fg/bg decision + chroma-key only in a
+narrow 4-pixel ring for natural edge anti-aliasing.
 """
 
 import io
@@ -30,6 +28,8 @@ from scipy.ndimage import (
     binary_erosion,
     binary_fill_holes,
     binary_opening,
+    distance_transform_edt,
+    gaussian_filter,
     generate_binary_structure,
     label as scipy_label,
 )
@@ -60,22 +60,9 @@ COLOR_HOLE_MIN_SHOE_ADJACENCY = 0.6  # 60% of the ring around component must be 
 
 @st.cache_resource(show_spinner=False)
 def load_model():
-    """Load and cache the segmentation model.
-
-    BiRefNet-general-lite: state-of-the-art for fine structures.
-    Called once on first access; cached across all sessions and reruns.
-    On HF Spaces cold start, this downloads ~224MB.
-
-    Forces CPUExecutionProvider: CoreMLExecutionProvider (default on Apple
-    Silicon) causes indefinite hangs when onnxruntime is invoked from
-    non-terminal subprocess contexts. CPU provider is ~8s/image (1024px),
-    stable and portable. HF Spaces free tier is CPU-only anyway so this
-    has zero impact on prod.
-    """
-    return new_session(
-        "birefnet-general-lite",
-        providers=["CPUExecutionProvider"],
-    )
+    """Load bria-rmbg (RMBG-2.0) for semantic shoe segmentation.
+    CPU provider for subprocess-safe execution on Apple Silicon."""
+    return new_session("bria-rmbg", providers=["CPUExecutionProvider"])
 
 
 def hex_to_rgb(hex_color: str) -> tuple[int, int, int]:
@@ -260,24 +247,33 @@ def _composite_trimap(
     return result
 
 
+CHROMA_INNER_TOLERANCE = 18
+CHROMA_OUTER_TOLERANCE = 40
+EDGE_BAND_PX = 2
+
+
 def process_image(
     image: Image.Image,
     target_color: tuple[int, int, int],
     session=None,
 ) -> Image.Image:
     """
-    Replace studio background color while preserving shadows and lighting.
+    Hybrid semantic + chroma-key background replacement.
 
-    The shoe body is GUARANTEED untouched (zero pixel modification inside the
-    eroded definite_fg region). Topologically enclosed areas (holes) are
-    replaced with the target color regardless of what the segmenter thinks.
+      1. bria-rmbg semantic mask → shoe vs not-shoe
+      2. Erode/dilate by EDGE_BAND_PX to define definite_fg / definite_bg /
+         edge_band (4px ring around the mask contour)
+      3. alpha = 1 on definite_fg, 0 on definite_bg, chroma-key soft value
+         in edge_band (linear ramp between bg-distance thresholds)
+      4. Shadow preservation via luminance ratio ONLY on definite_bg
+         (never on shoe nor edge → no color shift, no dark halo)
+      5. Composite: result = orig * alpha + new_bg * (1 - alpha)
     """
     image = ImageOps.exif_transpose(image)
     if image.mode != "RGB":
         image = image.convert("RGB")
     original_size = image.size
 
-    # Resize oversized images to prevent OOM
     w, h = image.size
     if w > MAX_DIMENSION or h > MAX_DIMENSION:
         ratio = min(MAX_DIMENSION / w, MAX_DIMENSION / h)
@@ -286,78 +282,65 @@ def process_image(
         )
         logger.info("Resized %dx%d → %dx%d", w, h, image.width, image.height)
 
+    arr = np.array(image).astype(np.float64)
+    img_h, img_w, _ = arr.shape
+
     if session is None:
         session = load_model()
+    cut = remove(image, session=session)
+    mask = np.array(cut.split()[3], dtype=np.uint8) > 127
 
-    # --- Segment foreground ---
-    try:
-        fg_rgba = remove(
-            image,
-            session=session,
-            alpha_matting=True,
-            alpha_matting_foreground_threshold=240,
-            alpha_matting_background_threshold=10,
-            alpha_matting_erode_size=1,
-        )
-    except Exception as e:
-        logger.warning(
-            "Alpha matting failed (%s), using standard segmentation", e
-        )
-        fg_rgba = remove(image, session=session)
+    struct = generate_binary_structure(2, 2)
 
-    fg_array = np.array(fg_rgba)
-    alpha = fg_array[:, :, 3].astype(np.float64) / 255.0
+    # Detect enclosed holes where rembg classified bg-through-gaps as shoe
+    # (e.g. strap openings where white background shows through)
+    holes = _detect_color_holes(mask, arr.astype(np.uint8), np.median(
+        np.concatenate([
+            arr[:20, :20].reshape(-1, 3),
+            arr[:20, -20:].reshape(-1, 3),
+            arr[-20:, :20].reshape(-1, 3),
+            arr[-20:, -20:].reshape(-1, 3),
+        ]), axis=0,
+    ).astype(np.uint8))
+    mask_fixed = mask & ~holes
 
-    # --- Reference background color (studio corners) — computed BEFORE
-    #     trimap so color-based hole detection can use it ---
-    original = np.array(image).astype(np.float64)
-    img_h, img_w, _ = original.shape
-    cs = max(10, min(img_h, img_w) // 15)
+    definite_fg = binary_erosion(mask_fixed, structure=struct, iterations=EDGE_BAND_PX)
+    definite_bg = ~binary_dilation(mask_fixed, structure=struct, iterations=EDGE_BAND_PX)
+    edge_band = ~(definite_fg | definite_bg)
+
+    cs = max(20, min(img_h, img_w) // 10)
     corner_pixels = np.concatenate([
-        original[:cs, :cs].reshape(-1, 3),
-        original[:cs, -cs:].reshape(-1, 3),
-        original[-cs:, :cs].reshape(-1, 3),
-        original[-cs:, -cs:].reshape(-1, 3),
+        arr[:cs, :cs].reshape(-1, 3),
+        arr[:cs, -cs:].reshape(-1, 3),
+        arr[-cs:, :cs].reshape(-1, 3),
+        arr[-cs:, -cs:].reshape(-1, 3),
     ])
-    ref_bg_color = np.median(corner_pixels, axis=0)
-    ref_luminance = np.mean(ref_bg_color)
+    bg_color = np.median(corner_pixels, axis=0)
+    bg_luminance = max(bg_color.mean(), 1.0)
 
-    # --- Trimap + hole detection (topology + color-based with safety nets) ---
-    definite_fg, definite_bg, unknown = _build_trimap_and_holes(
-        alpha, original=original, ref_bg_color=ref_bg_color
-    )
+    alpha = definite_fg.astype(np.float64)
+    if edge_band.any():
+        dist = np.sqrt(((arr - bg_color[None, None, :]) ** 2).sum(axis=-1))
+        edge_alpha = np.clip(
+            (dist - CHROMA_INNER_TOLERANCE)
+            / (CHROMA_OUTER_TOLERANCE - CHROMA_INNER_TOLERANCE),
+            0.0,
+            1.0,
+        )
+        alpha[edge_band] = edge_alpha[edge_band]
 
-    # --- Shadow preservation (only applies to definite_bg — actual floor) ---
-    original_luminance = np.mean(original, axis=2)
-    shadow_ratio = np.clip(
-        original_luminance / max(ref_luminance, 1.0), 0.0, 1.05
-    )
-    # Shadow attenuation makes sense ONLY for real background pixels (floor
-    # under and around the shoe). In definite_fg, luminance comes from the
-    # shoe itself (not a shadow). In unknown (the fringe around the shoe),
-    # pixels are mostly shoe material being alpha-blended — attenuating the
-    # new_bg there bleeds dim color into thin structures (ankle strap, laces)
-    # and desaturates edges. Force ratio=1.0 outside definite_bg.
-    shadow_ratio = np.where(definite_bg, shadow_ratio, 1.0)
-
-    # --- New background with preserved shadows ---
     target = np.array(target_color, dtype=np.float64)
-    new_bg = np.zeros_like(original)
-    for c in range(3):
-        new_bg[:, :, c] = target[c] * shadow_ratio
+    new_bg = np.broadcast_to(target[None, None, :], arr.shape).copy()
+    if definite_bg.any():
+        orig_luminance = arr.mean(axis=2)
+        shadow_ratio = np.clip(orig_luminance / bg_luminance, 0.0, 1.0)
+        new_bg[definite_bg] = (
+            target[None, :] * shadow_ratio[definite_bg][:, None]
+        )
 
-    # --- 3-region composite ---
-    result = _composite_trimap(
-        original=original,
-        alpha=alpha,
-        new_bg=new_bg,
-        definite_fg=definite_fg,
-        definite_bg=definite_bg,
-        unknown=unknown,
-    )
-
-    result = np.clip(result, 0, 255).astype(np.uint8)
-    result_img = Image.fromarray(result)
+    alpha_3 = alpha[..., None]
+    result = arr * alpha_3 + new_bg * (1.0 - alpha_3)
+    result_img = Image.fromarray(np.clip(result, 0, 255).astype(np.uint8))
 
     if result_img.size != original_size:
         result_img = result_img.resize(original_size, Image.LANCZOS)
