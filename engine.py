@@ -14,6 +14,7 @@ Why hybrid: pure chroma-key shifts colors on shoes close to bg color
 The hybrid uses ML for semantic fg/bg decision + chroma-key only in a
 narrow 4-pixel ring for natural edge anti-aliasing.
 """
+from __future__ import annotations
 
 import io
 import logging
@@ -346,6 +347,60 @@ def process_image(
         result_img = result_img.resize(original_size, Image.LANCZOS)
 
     return result_img
+
+
+RATIO_PRESETS = {
+    "Original": None,
+    "1:1": (1, 1),
+    "4:3": (4, 3),
+    "3:4": (3, 4),
+    "16:9": (16, 9),
+    "9:16": (9, 16),
+}
+
+
+def compute_canvas_dims(
+    img_w: int, img_h: int, ratio: tuple[int, int]
+) -> tuple[int, int]:
+    base = max(img_w, img_h)
+    rw, rh = ratio
+    if rw >= rh:
+        w = base
+        h = round(base * rh / rw)
+    else:
+        h = base
+        w = round(base * rw / rh)
+    return min(w, MAX_DIMENSION), min(h, MAX_DIMENSION)
+
+
+def canvas_resize(
+    image: Image.Image,
+    width: int,
+    height: int,
+    bg_color: tuple[int, int, int],
+    align_offset: tuple[int, int] | None = None,
+) -> Image.Image:
+    if image.mode != "RGB":
+        image = image.convert("RGB")
+
+    canvas = Image.new("RGB", (width, height), bg_color)
+
+    img_w, img_h = image.size
+    if img_w > width or img_h > height:
+        ratio = min(width / img_w, height / img_h)
+        image = image.resize(
+            (int(img_w * ratio), int(img_h * ratio)), Image.LANCZOS
+        )
+        img_w, img_h = image.size
+
+    if align_offset is not None:
+        x, y = align_offset
+    else:
+        x = (width - img_w) // 2
+        y = (height - img_h) // 2
+
+    canvas.paste(image, (x, y))
+    return canvas
 
 
 def compress_image(

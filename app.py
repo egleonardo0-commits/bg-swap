@@ -12,7 +12,15 @@ from pathlib import Path
 import streamlit as st
 from PIL import Image
 
-from engine import compress_image, hex_to_rgb, load_model, process_image
+from engine import (
+    RATIO_PRESETS,
+    canvas_resize,
+    compress_image,
+    compute_canvas_dims,
+    hex_to_rgb,
+    load_model,
+    process_image,
+)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -129,6 +137,29 @@ if "active_color" not in st.session_state:
     st.session_state["active_color"] = url_color
 
 
+def _compute_preset_offset(
+    cw: int, ch: int, iw: int, ih: int, pos: str,
+) -> tuple[int, int]:
+    margin_x = round(cw * 0.02)
+    margin_y = round(ch * 0.02)
+    cx = (cw - iw) // 2
+    cy = (ch - ih) // 2
+
+    v, h = "center", "center"
+    if "-" in pos:
+        parts = pos.split("-")
+        v = parts[0]
+        h = parts[1] if len(parts) > 1 else "center"
+    elif pos in ("top", "bottom", "center"):
+        v = pos
+    elif pos in ("left", "right"):
+        h = pos
+
+    x = margin_x if h == "left" else (cw - iw - margin_x if h == "right" else cx)
+    y = margin_y if v == "top" else (ch - ih - margin_y if v == "bottom" else cy)
+    return x, y
+
+
 # --- Sidebar ---
 with st.sidebar:
     st.header("🎨 Cor do Fundo")
@@ -187,6 +218,179 @@ with st.sidebar:
         help="Fotos processadas serão comprimidas para ficar abaixo desse tamanho",
     )
 
+    # --- Canvas & Position ---
+    st.divider()
+    st.subheader("📐 Canvas")
+    canvas_active = st.toggle("Ativar Canvas", value=False, key="canvas_active")
+
+    canvas_w = 0
+    canvas_h = 0
+    align_offset = None
+
+    if canvas_active:
+        ratio_names = list(RATIO_PRESETS.keys())
+        ratio_choice = st.selectbox("Proporção", ratio_names, key="ratio_choice")
+        selected_ratio = RATIO_PRESETS[ratio_choice]
+
+        lock_ratio = selected_ratio is not None and ratio_choice != "Custom"
+
+        if "canvas_w" not in st.session_state:
+            st.session_state["canvas_w"] = 1080
+            st.session_state["canvas_h"] = 1080
+
+        if selected_ratio is not None:
+            cw, ch = compute_canvas_dims(
+                st.session_state.get("last_img_w", 1080),
+                st.session_state.get("last_img_h", 1080),
+                selected_ratio,
+            )
+            st.session_state["canvas_w"] = cw
+            st.session_state["canvas_h"] = ch
+
+        # Slider + number_input pareados (Story .3)
+        def _sync(src, dst):
+            st.session_state[dst] = st.session_state[src]
+
+        col_sw, col_nw = st.columns([3, 1])
+        with col_sw:
+            st.slider(
+                "Largura", 100, 4096,
+                value=st.session_state["canvas_w"], key="sl_canvas_w",
+                on_change=_sync, args=("sl_canvas_w", "inp_canvas_w"),
+            )
+        with col_nw:
+            st.number_input(
+                "W", 100, 4096,
+                value=st.session_state["canvas_w"], step=1, key="inp_canvas_w",
+                on_change=_sync, args=("inp_canvas_w", "sl_canvas_w"),
+                label_visibility="collapsed",
+            )
+        canvas_w = st.session_state.get("inp_canvas_w", st.session_state["canvas_w"])
+
+        col_sh, col_nh = st.columns([3, 1])
+        with col_sh:
+            st.slider(
+                "Altura", 100, 4096,
+                value=st.session_state["canvas_h"], key="sl_canvas_h",
+                on_change=_sync, args=("sl_canvas_h", "inp_canvas_h"),
+            )
+        with col_nh:
+            st.number_input(
+                "H", 100, 4096,
+                value=st.session_state["canvas_h"], step=1, key="inp_canvas_h",
+                on_change=_sync, args=("inp_canvas_h", "sl_canvas_h"),
+                label_visibility="collapsed",
+            )
+        canvas_h = st.session_state.get("inp_canvas_h", st.session_state["canvas_h"])
+
+        if lock_ratio and selected_ratio:
+            rw, rh = selected_ratio
+            if canvas_w != st.session_state["canvas_w"]:
+                canvas_h = round(canvas_w * rh / rw)
+            elif canvas_h != st.session_state["canvas_h"]:
+                canvas_w = round(canvas_h * rw / rh)
+
+        st.session_state["canvas_w"] = canvas_w
+        st.session_state["canvas_h"] = canvas_h
+
+        # --- Alignment (Story .2 + .3) ---
+        with st.expander("📍 Posição do Sapato", expanded=False):
+            pos_grid = st.columns(3)
+            positions = [
+                ("↖", "top-left"), ("↑", "top"), ("↗", "top-right"),
+                ("←", "left"), ("●", "center"), ("→", "right"),
+                ("↙", "bottom-left"), ("↓", "bottom"), ("↘", "bottom-right"),
+            ]
+            for i, (icon, pos) in enumerate(positions):
+                with pos_grid[i % 3]:
+                    if st.button(icon, key=f"pos_{pos}", use_container_width=True):
+                        st.session_state["align_pos"] = pos
+
+            current_pos = st.session_state.get("align_pos", "center")
+            st.caption(f"Posição: {current_pos}")
+
+            custom_offset = st.toggle("Offset manual (px)", value=False, key="custom_offset")
+            if custom_offset:
+                col_sx, col_nx = st.columns([3, 1])
+                with col_sx:
+                    st.slider(
+                        "Offset X", -2000, 4096, value=0, key="sl_off_x",
+                        on_change=_sync, args=("sl_off_x", "off_x"),
+                    )
+                with col_nx:
+                    st.number_input(
+                        "X", -2000, 4096,
+                        value=st.session_state.get("sl_off_x", 0), step=1,
+                        key="off_x", label_visibility="collapsed",
+                        on_change=_sync, args=("off_x", "sl_off_x"),
+                    )
+                off_x = st.session_state.get("off_x", 0)
+
+                col_sy, col_ny = st.columns([3, 1])
+                with col_sy:
+                    st.slider(
+                        "Offset Y", -2000, 4096, value=0, key="sl_off_y",
+                        on_change=_sync, args=("sl_off_y", "off_y"),
+                    )
+                with col_ny:
+                    st.number_input(
+                        "Y", -2000, 4096,
+                        value=st.session_state.get("sl_off_y", 0), step=1,
+                        key="off_y", label_visibility="collapsed",
+                        on_change=_sync, args=("off_y", "sl_off_y"),
+                    )
+                off_y = st.session_state.get("off_y", 0)
+                align_offset = (off_x, off_y)
+
+            if st.button("🔄 Resetar posição", key="reset_pos", use_container_width=True):
+                st.session_state["align_pos"] = "center"
+                st.session_state["custom_offset"] = False
+                for k in ("sl_off_x", "off_x", "sl_off_y", "off_y"):
+                    st.session_state.pop(k, None)
+                st.rerun()
+
+        # --- Info Panel (Story .3) ---
+        img_w = st.session_state.get("last_img_w", 0)
+        img_h = st.session_state.get("last_img_h", 0)
+        if img_w > 0 and img_h > 0:
+            eff_iw = min(img_w, canvas_w)
+            eff_ih = min(img_h, canvas_h)
+            if img_w > canvas_w or img_h > canvas_h:
+                fit_r = min(canvas_w / img_w, canvas_h / img_h)
+                eff_iw = int(img_w * fit_r)
+                eff_ih = int(img_h * fit_r)
+            pos_name = st.session_state.get("align_pos", "center")
+            if align_offset is not None:
+                ox, oy = align_offset
+            else:
+                ox, oy = _compute_preset_offset(canvas_w, canvas_h, eff_iw, eff_ih, pos_name)
+
+            st.caption(f"Canvas: {canvas_w}×{canvas_h} px")
+            st.caption(f"Foto: {eff_iw}×{eff_ih} px | Pos: X={ox}, Y={oy}")
+
+            # Indicador de corte
+            cut_msgs = []
+            if ox < 0:
+                cut_msgs.append(f"{-ox}px à esquerda")
+            if oy < 0:
+                cut_msgs.append(f"{-oy}px ao topo")
+            if ox + eff_iw > canvas_w:
+                cut_msgs.append(f"{ox + eff_iw - canvas_w}px à direita")
+            if oy + eff_ih > canvas_h:
+                cut_msgs.append(f"{oy + eff_ih - canvas_h}px à base")
+            if cut_msgs:
+                st.warning(f"⚠️ Sapato cortado: {', '.join(cut_msgs)}")
+
+            # Copiar config
+            config_txt = (
+                f"Canvas: {canvas_w}x{canvas_h} | "
+                f"Posição: X={ox} Y={oy} | "
+                f"Ratio: {ratio_choice}"
+            )
+            st.code(config_txt, language=None)
+        else:
+            st.caption(f"Canvas: {canvas_w}×{canvas_h} px")
+
     st.divider()
     st.caption("Formatos: JPG, PNG, WEBP")
     st.caption(f"Máx: {MAX_FILES} fotos por vez")
@@ -237,6 +441,22 @@ with tab_swap:
                     img = Image.open(file)
                     original_size = len(file.getvalue())
                     result = process_image(img, target_rgb, session=_session)
+
+                    st.session_state["last_img_w"] = result.width
+                    st.session_state["last_img_h"] = result.height
+
+                    if canvas_active and canvas_w > 0 and canvas_h > 0:
+                        offset = align_offset
+                        if offset is None:
+                            offset = _compute_preset_offset(
+                                canvas_w, canvas_h,
+                                result.width, result.height,
+                                st.session_state.get("align_pos", "center"),
+                            )
+                        result = canvas_resize(
+                            result, canvas_w, canvas_h, target_rgb,
+                            align_offset=offset,
+                        )
 
                     result_bytes, quality, final_dims = compress_image(
                         result, target_kb=max_output_kb
@@ -289,10 +509,10 @@ with tab_swap:
                 col1, col2 = st.columns(2)
                 with col1:
                     st.caption("Original")
-                    st.image(item["original_bytes"], use_column_width=True)
+                    st.image(item["original_bytes"], use_container_width=True)
                 with col2:
                     st.caption(f"Novo fundo ({used_color})")
-                    st.image(item["result_bytes"], use_column_width=True)
+                    st.image(item["result_bytes"], use_container_width=True)
 
                 base_name = item["name"].rsplit(".", 1)[0]
                 st.download_button(
@@ -464,10 +684,10 @@ with tab_compress:
                 col1, col2 = st.columns(2)
                 with col1:
                     st.caption("Original")
-                    st.image(item["original_bytes"], use_column_width=True)
+                    st.image(item["original_bytes"], use_container_width=True)
                 with col2:
                     st.caption(f"Comprimido ({comp_kb:.0f} KB)")
-                    st.image(item["compressed_bytes"], use_column_width=True)
+                    st.image(item["compressed_bytes"], use_container_width=True)
 
                 base_name = item["name"].rsplit(".", 1)[0]
                 st.download_button(
@@ -542,7 +762,7 @@ with tab_compare:
 
             combined = stitch_images(img_l, img_r)
 
-            st.image(combined, use_column_width=True)
+            st.image(combined, use_container_width=True)
             st.caption(
                 f"Esquerda: {img_l.width}×{img_l.height}px  |  "
                 f"Direita: {img_r.width}×{img_r.height}px"
